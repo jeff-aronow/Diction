@@ -350,6 +350,65 @@ func TestModelsHandler_TextCapabilities(t *testing.T) {
 	}
 }
 
+// Fork behaviour: when a custom backend is configured, /v1/models advertises only
+// it. The stock backends remain routable (resolveBackend uses the full list), but
+// they are not offered to clients on a single-model install.
+func TestModelsHandler_CustomBackendHidesStockModels(t *testing.T) {
+	g := &Gateway{
+		backends: []Backend{
+			{Name: "custom", Aliases: []string{"custom"}, CanonicalID: "parakeet-unified-en-0.6b-q8_0.gguf", Provider: "custom", DisplayName: "Custom", URL: "http://127.0.0.1:8180"},
+			{Name: "small", Aliases: []string{"small", "DictionLabs/whisper-small-ct2"}, CanonicalID: "DictionLabs/whisper-small-ct2", Provider: "whisper", DisplayName: "Small", URL: "http://whisper-small:8000"},
+			{Name: "large-v3-turbo", Aliases: []string{"large-v3-turbo"}, CanonicalID: "DictionLabs/whisper-large-v3-turbo-ct2", Provider: "whisper", DisplayName: "Large", URL: "http://whisper-large-turbo:8000"},
+		},
+		health:       newHealthState(),
+		defaultModel: "custom",
+	}
+	g.health.set("custom", true)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	rr := httptest.NewRecorder()
+	g.ModelsHandler()(rr, req)
+
+	var resp modelsResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if len(resp.Data) != 1 {
+		t.Fatalf("data[]: want 1 entry, got %d: %+v", len(resp.Data), resp.Data)
+	}
+	if resp.Data[0].ID != "parakeet-unified-en-0.6b-q8_0.gguf" {
+		t.Errorf("data[0].id: want custom canonical id, got %q", resp.Data[0].ID)
+	}
+	if len(resp.Providers) != 1 || resp.Providers[0].ID != "custom" {
+		t.Fatalf("providers[]: want only custom group, got %+v", resp.Providers)
+	}
+	if len(resp.Providers[0].Models) != 1 || !resp.Providers[0].Models[0].Available {
+		t.Errorf("custom provider models: want 1 available model, got %+v", resp.Providers[0].Models)
+	}
+
+	// Routing is deliberately unchanged: a stock alias must still resolve.
+	if _, b := g.resolveBackend("small"); b == nil || b.Name != "small" {
+		t.Error("resolveBackend(small): stock alias must still route after display-only filter")
+	}
+}
+
+func TestModelsHandler_NoCustomBackendKeepsStockModels(t *testing.T) {
+	// Upstream behaviour preserved when no custom backend is configured.
+	g := testGateway()
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	rr := httptest.NewRecorder()
+	g.ModelsHandler()(rr, req)
+
+	var resp modelsResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Data) != len(g.backends) {
+		t.Errorf("data[]: want %d entries without custom backend, got %d", len(g.backends), len(resp.Data))
+	}
+}
+
 func TestModelsHandler_PairingCapabilities(t *testing.T) {
 	cases := []struct {
 		name                 string

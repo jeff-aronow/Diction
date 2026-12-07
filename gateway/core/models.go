@@ -55,6 +55,23 @@ var providerNames = map[string]string{
 // Response shape is a superset: OpenAI-compatible `object` + `data[]` for SDK clients
 // (openai-python, openai-node, LangChain, Speaches-targeting tools), alongside
 // Diction's legacy `providers[]` grouping still consumed by the iOS app.
+// visibleBackends is the set advertised by GET /v1/models. This fork lists only
+// the configured custom backend when one exists: on a single-model install the
+// stock backends are unroutable, so advertising them is misleading. Routing is
+// untouched — resolveBackend still uses g.backends in full.
+func (g *Gateway) visibleBackends() []Backend {
+	var custom []Backend
+	for _, b := range g.backends {
+		if b.Provider == "custom" {
+			custom = append(custom, b)
+		}
+	}
+	if len(custom) > 0 {
+		return custom
+	}
+	return g.backends
+}
+
 func (g *Gateway) ModelsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -62,9 +79,11 @@ func (g *Gateway) ModelsHandler() http.HandlerFunc {
 			return
 		}
 
-		// OpenAI-compatible data[]: one entry per configured backend, no health filtering.
-		data := make([]openaiModel, 0, len(g.backends))
-		for _, b := range g.backends {
+		visible := g.visibleBackends()
+
+		// OpenAI-compatible data[]: one entry per visible backend, no health filtering.
+		data := make([]openaiModel, 0, len(visible))
+		for _, b := range visible {
 			id := b.CanonicalID
 			if id == "" {
 				id = b.Name
@@ -84,7 +103,7 @@ func (g *Gateway) ModelsHandler() http.HandlerFunc {
 		// Legacy providers[]: grouped by provider kind, reflects runtime health.
 		grouped := make(map[string][]modelInfo)
 		providerOrder := make([]string, 0)
-		for _, b := range g.backends {
+		for _, b := range visible {
 			m := modelInfo{
 				ID:          b.Name,
 				Name:        b.DisplayName,

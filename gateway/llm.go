@@ -220,6 +220,13 @@ func (c llmConfig) callLLM(ctx context.Context, prompt, userMsg string, maxToken
 	if c.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
+	// OpenCode Go routes on this header and rejects requests without it
+	// (400 MissingSessionID). Its front proxy also blocks Go's default UA,
+	// so identify as the gateway. Stable per host: no need to persist a UUID.
+	if strings.Contains(c.BaseURL, "opencode.ai") {
+		req.Header.Set("User-Agent", "diction-gateway/1.0")
+		req.Header.Set("x-opencode-session", openCodeSession())
+	}
 
 	// Same shape as the /v1/text/process budget, so the HTTP client never cuts it short.
 	client := &http.Client{Timeout: textProcessBudget(len(userMsg))}
@@ -536,4 +543,14 @@ func stripCodeFence(s string) string {
 		return strings.TrimSpace(strings.Join(body, "\n"))
 	}
 	return strings.TrimSpace(s)
+}
+
+// openCodeSession is the stable routing id OpenCode Go expects on every call.
+// Hostname-based means a gateway restart keeps the same id without storing state.
+func openCodeSession() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		h = "gateway"
+	}
+	return "ses_diction_" + strings.NewReplacer(".", "_", " ", "_").Replace(h)
 }

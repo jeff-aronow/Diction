@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -115,6 +116,12 @@ func (p *openAIChatProvider) Stream(ctx context.Context, call ChatCall, onDelta 
 	if p.cfg.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+p.cfg.APIKey)
 	}
+	// Same OpenCode Go contract as the main LLM lane: the session header is
+	// required (400 MissingSessionID) and the default Go UA is blocked at the edge.
+	if strings.Contains(p.cfg.BaseURL, "opencode.ai") {
+		req.Header.Set("User-Agent", "diction-gateway/1.0")
+		req.Header.Set("x-opencode-session", openCodeChatSession())
+	}
 	start := time.Now()
 	resp, err := p.http.Do(req)
 	if err != nil {
@@ -220,4 +227,13 @@ func (p *openAIChatProvider) readWhole(body io.Reader, res ChatResult, start tim
 		res.InputTokens, res.OutputTokens = whole.Usage.PromptTokens, whole.Usage.CompletionTokens
 	}
 	return res, nil
+}
+
+// openCodeChatSession mirrors the main LLM lane's stable OpenCode Go session id.
+func openCodeChatSession() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		h = "gateway"
+	}
+	return "ses_diction_" + strings.NewReplacer(".", "_", " ", "_").Replace(h)
 }

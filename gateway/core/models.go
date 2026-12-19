@@ -86,9 +86,27 @@ func (g *Gateway) ModelsHandler() http.HandlerFunc {
 	}
 }
 
-func (g *Gateway) openaiModels() []openaiModel {
-	data := make([]openaiModel, 0, len(g.backends))
+// visibleBackends is the set advertised by GET /v1/models. This fork lists only
+// the configured custom backend when one exists: on a single-model install the
+// stock backends are unroutable, so advertising them is misleading. Routing is
+// untouched — resolveBackend still uses g.backends in full.
+func (g *Gateway) visibleBackends() []Backend {
+	var custom []Backend
 	for _, b := range g.backends {
+		if b.Provider == "custom" {
+			custom = append(custom, b)
+		}
+	}
+	if len(custom) > 0 {
+		return custom
+	}
+	return g.backends
+}
+
+func (g *Gateway) openaiModels() []openaiModel {
+	visible := g.visibleBackends()
+	data := make([]openaiModel, 0, len(visible))
+	for _, b := range visible {
 		id := b.CanonicalID
 		if id == "" {
 			id = b.Name
@@ -110,7 +128,7 @@ func (g *Gateway) openaiModels() []openaiModel {
 func (g *Gateway) providerGroups() []providerInfo {
 	grouped := make(map[string][]modelInfo)
 	providerOrder := make([]string, 0)
-	for _, b := range g.backends {
+	for _, b := range g.visibleBackends() {
 		m := modelInfo{
 			ID:          b.Name,
 			Name:        b.DisplayName,

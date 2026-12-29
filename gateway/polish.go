@@ -29,7 +29,7 @@ func polishInput(text, contextJSON string) textpolish.Input {
 // polish runs one Fix Text call; the Outcome's text is always safe to write into the field.
 func (c llmConfig) polish(ctx context.Context, text, contextJSON string) textpolish.Outcome {
 	in := polishInput(text, contextJSON)
-	raw, err := c.processWithPrompt(ctx, c.PromptPolish, textpolish.UserContent(in))
+	raw, err := c.processWithPrompt(withLLMOp(ctx, "polish"), c.PromptPolish, textpolish.UserContent(in))
 	if err != nil {
 		log.Printf("text_polish failed: %v", err)
 		return textpolish.Failed(in.Text, textpolish.ReasonLLM)

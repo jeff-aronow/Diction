@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/DictionLabs/Diction/gateway/core"
 	"github.com/DictionLabs/Diction/gateway/core/textpolish"
@@ -229,6 +230,7 @@ func (c llmConfig) callLLM(ctx context.Context, prompt, userMsg string, maxToken
 	}
 
 	// Same shape as the /v1/text/process budget, so the HTTP client never cuts it short.
+	started := time.Now()
 	client := &http.Client{Timeout: textProcessBudget(len(userMsg))}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -252,9 +254,20 @@ func (c llmConfig) callLLM(ctx context.Context, prompt, userMsg string, maxToken
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
+		Usage *struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return "", fmt.Errorf("parse response: %w", err)
+	}
+	// Usage is metered even when the answer is unusable: the provider still billed it.
+	if result.Usage != nil {
+		usage.report(llmOpFrom(ctx), c.Model, started, time.Now(), llmUsage{
+			Input:  result.Usage.PromptTokens,
+			Output: result.Usage.CompletionTokens,
+		})
 	}
 	if len(result.Choices) == 0 || result.Choices[0].Message.Content == "" {
 		return "", fmt.Errorf("empty llm response")
@@ -269,7 +282,7 @@ func (c llmConfig) callLLM(ctx context.Context, prompt, userMsg string, maxToken
 
 // process sends the transcript to the LLM using the cleanup prompt and returns the cleaned result.
 func (c llmConfig) process(ctx context.Context, transcript string) (string, error) {
-	return c.processWithPrompt(ctx, c.Prompt, transcript)
+	return c.processWithPrompt(withLLMOp(ctx, "cleanup"), c.Prompt, transcript)
 }
 
 // postProcessor returns the Writing Tools closure the audio paths call
@@ -338,6 +351,15 @@ func (tc transcriptionContext) formattingEnabled() bool {
 
 // processWithIntent picks the prompt and user message for the intent, then calls the LLM
 func (c llmConfig) processWithIntent(ctx context.Context, text, contextJSON, intent string) (string, error) {
+	op := "cleanup"
+	switch intent {
+	case editIntent:
+		op = "edit"
+	case editSelectedIntent:
+		op = "edit-selected"
+	}
+	ctx = withLLMOp(ctx, op)
+
 	var tc transcriptionContext
 	if contextJSON != "" {
 		// Best-effort by design
@@ -472,7 +494,7 @@ func (c llmConfig) summarise(ctx context.Context, text, language string) (string
 	if language != "" && language != "auto" {
 		userMsg += "\n\n(Language: " + language + ")"
 	}
-	return c.processWithPrompt(ctx, c.PromptSummary, userMsg)
+	return c.processWithPrompt(withLLMOp(ctx, "summarize"), c.PromptSummary, userMsg)
 }
 
 // suggestFixes calls the LLM with the suggest prompt and returns up to 3 alternatives.
@@ -485,7 +507,7 @@ func (c llmConfig) suggestFixes(ctx context.Context, selected, before, after str
 		userMsg += fmt.Sprintf("\nCustom words: %s", strings.Join(customWords, ", "))
 	}
 
-	result, err := c.processWithPrompt(ctx, c.PromptSuggest, userMsg)
+	result, err := c.processWithPrompt(withLLMOp(ctx, "suggest"), c.PromptSuggest, userMsg)
 	if err != nil {
 		return []string{} // soft-fail
 	}

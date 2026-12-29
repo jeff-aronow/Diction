@@ -18,7 +18,7 @@ func vocabJudgeEnabled() bool {
 // vocabJudgeCompleter runs one judge call on the operator's LLM; errors carry only the status code.
 func (c llmConfig) vocabJudgeCompleter() vocabjudge.Completer {
 	return func(ctx context.Context, system, user string, maxTokens int) (string, error) {
-		out, err := c.callLLM(ctx, system, user, maxTokens)
+		out, err := c.callLLM(withLLMOp(ctx, "vocab-judge"), system, user, maxTokens)
 		var se *llmStatusError
 		if errors.As(err, &se) {
 			return "", fmt.Errorf("llm api error %d", se.Status)
